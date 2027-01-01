@@ -102,26 +102,60 @@ def run_release(args: Any) -> None:
     # 1) Remote update is performed **only** on the temporary clone folder, if it exists.
     #    Partial failures do not block the rest of the release. We simply log them.
     if git_temp_dir:
-        print(f"[release] Performing remote update on cloned Git dependencies at: {git_temp_dir}")
+        abs_git_temp_dir = os.path.abspath(git_temp_dir)
+        detected_tmp_pyprojects = []
+        seen_pyprojects = set()
+        for detail in details:
+            sub_dir = detail.get("directory")
+            if not sub_dir:
+                continue
+            abs_sub_dir = os.path.abspath(sub_dir)
+            try:
+                in_tmp_repo = (
+                    os.path.commonpath([abs_git_temp_dir, abs_sub_dir]) == abs_git_temp_dir
+                )
+            except ValueError:
+                in_tmp_repo = False
+            if not in_tmp_repo:
+                continue
+            pyproj_path = os.path.join(abs_sub_dir, "pyproject.toml")
+            if os.path.isfile(pyproj_path) and pyproj_path not in seen_pyprojects:
+                seen_pyprojects.add(pyproj_path)
+                detected_tmp_pyprojects.append(pyproj_path)
 
-        ru_result = remote_update_bulk(
-            file=None,
-            directory=git_temp_dir,
-            recursive=True,
-            output=None  # In-place in the temp folder
-        )
-        # ru_result is expected to look like:
-        #   {"overall_success": bool, "results": [{"file": ..., "success": bool, "error": ...}, ...]}
+        if detected_tmp_pyprojects:
+            print(
+                f"[release] Performing remote update on {len(detected_tmp_pyprojects)} "
+                f"detected package(s) in cloned Git dependencies at: {git_temp_dir}"
+            )
+            all_ru_ok = True
+            ru_results = []
+            for pyproj_path in detected_tmp_pyprojects:
+                ru_result = remote_update_bulk(
+                    file=pyproj_path,
+                    directory=None,
+                    recursive=False,
+                    output=None,  # In-place in the temp folder
+                )
+                if not ru_result["overall_success"]:
+                    all_ru_ok = False
+                ru_results.extend(ru_result["results"])
 
-        # If *some* updates fail, we log them but do not exit:
-        if not ru_result["overall_success"]:
-            print("[release] Some remote updates failed, but continuing with build/publish.")
-            for file_result in ru_result["results"]:
-                if not file_result["success"]:
-                    print(f"    - Update failed for {file_result['file']}: {file_result['error']}",
-                          file=sys.stderr)
+            # If *some* updates fail, we log them but do not exit:
+            if not all_ru_ok:
+                print("[release] Some remote updates failed, but continuing with build/publish.")
+                for file_result in ru_results:
+                    if not file_result["success"]:
+                        print(
+                            f"    - Update failed for {file_result['file']}: {file_result['error']}",
+                            file=sys.stderr,
+                        )
+            else:
+                print("[release] All remote updates succeeded for detected packages in the temporary directory.")
         else:
-            print("[release] All remote updates succeeded in the temporary directory.")
+            print(
+                f"[release] No detected monorepo packages found under temporary Git clone directory: {git_temp_dir}"
+            )
     else:
         # If there's no git_temp_dir, we do nothing here. We skip aggregator updates on purpose.
         print("[release] No temporary Git clone directory found. Skipping remote update of aggregator or local repos.")
